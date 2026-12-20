@@ -1,0 +1,324 @@
+openapi: 3.0.3
+info:
+  title: ВышМаркет API
+  version: 1.0.0
+  description: |
+    Для всех запросов используйте один и тот же `X-User-ID`. Для новой демонстрации выберите новый идентификатор.
+
+    1. Создайте счёт и пополните его на 1 000 ₽.
+    2. Создайте заказ на 300 ₽ и скопируйте поле `id` из ответа.
+    3. Запросите заказ по этому `id`. Если статус ещё `NEW`, повторите GET через несколько секунд.
+    4. После перехода в `FINISHED` проверьте баланс. На счёте останется 700 ₽.
+
+    Каждое повторное пополнение увеличивает баланс. Повторный POST /orders создаёт отдельный заказ.
+servers:
+  - url: /
+tags:
+  - name: Счета
+    description: Payments Service
+  - name: Заказы
+    description: Orders Service
+paths:
+  /accounts:
+    post:
+      tags: [Счета]
+      operationId: createAccount
+      summary: Создать счёт
+      description: У пользователя может быть только один счёт. Начальный баланс равен нулю.
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      responses:
+        '201':
+          description: Счёт создан.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+              example:
+                user_id: user-1
+                balance: 0
+                created_at: '2026-12-20T12:00:00Z'
+        '400':
+          $ref: '#/components/responses/MissingUser'
+        '409':
+          description: У пользователя уже есть счёт.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: account already exists
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /accounts/deposit:
+    post:
+      tags: [Счета]
+      operationId: deposit
+      summary: Пополнить счёт
+      description: Сумма указывается в целых рублях. Лимит тела запроса — 1 КиБ.
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount]
+              properties:
+                amount:
+                  $ref: '#/components/schemas/Amount'
+            example:
+              amount: 1000
+      responses:
+        '200':
+          description: Счёт пополнен. В ответе указан новый баланс.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+              example:
+                user_id: user-1
+                balance: 1000
+                created_at: '2026-12-20T12:00:00Z'
+        '400':
+          description: Не указан пользователь, неверное тело запроса или превышен максимальный баланс.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: amount must be a positive integer
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /accounts/balance:
+    get:
+      tags: [Счета]
+      operationId: getBalance
+      summary: Посмотреть баланс
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      responses:
+        '200':
+          description: Счёт пользователя с текущим балансом.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/MissingUser'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /orders:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    post:
+      tags: [Заказы]
+      operationId: createOrder
+      summary: Создать заказ
+      description: |
+        Заказ и заявка на оплату сохраняются вместе. Оплата проходит асинхронно.
+        Для проверки отказа выберите пример с суммой больше текущего баланса.
+        Лимит тела запроса — 16 КиБ.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount, description]
+              properties:
+                amount:
+                  $ref: '#/components/schemas/Amount'
+                description:
+                  type: string
+                  minLength: 1
+                  description: Непустое описание заказа.
+            examples:
+              notebook:
+                summary: Блокнот за 300 ₽
+                value:
+                  amount: 300
+                  description: Блокнот
+              keyboard:
+                summary: Клавиатура за 1 500 ₽
+                value:
+                  amount: 1500
+                  description: Клавиатура
+      responses:
+        '201':
+          description: Заказ создан. Статус NEW означает, что результат оплаты ещё не получен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              example:
+                id: 2515333e-343f-486a-b56c-754a6f352116
+                user_id: user-1
+                amount: 300
+                description: Блокнот
+                status: NEW
+                created_at: '2026-12-20T12:01:00Z'
+        '400':
+          description: Не указан пользователь, некорректная сумма, описание или формат запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: amount must be a positive integer
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Заказы]
+      operationId: listOrders
+      summary: Получить список своих заказов
+      description: Сначала возвращаются новые заказы. Для пользователя без заказов ответом будет пустой массив.
+      responses:
+        '200':
+          description: Заказы пользователя.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/MissingUser'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /orders/{id}:
+    get:
+      tags: [Заказы]
+      operationId: getOrder
+      summary: Узнать статус заказа
+      description: Подставьте идентификатор из ответа на создание заказа или из списка заказов.
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+        - name: id
+          in: path
+          required: true
+          description: UUID заказа.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Заказ пользователя с текущим статусом.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: Не указан пользователь или нарушен формат UUID заказа.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: invalid order ID
+        '404':
+          description: Заказ отсутствует или принадлежит другому пользователю.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: order not found
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  parameters:
+    UserID:
+      name: X-User-ID
+      in: header
+      required: true
+      description: Идентификатор пользователя. При тестировании задаётся вручную.
+      schema:
+        type: string
+        minLength: 1
+      example: user-1
+  schemas:
+    Amount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Сумма в целых рублях.
+      example: 300
+    Account:
+      type: object
+      required: [user_id, balance, created_at]
+      properties:
+        user_id:
+          type: string
+          example: user-1
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Баланс в целых рублях.
+          example: 700
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-20T12:00:00Z'
+    Order:
+      type: object
+      required: [id, user_id, amount, description, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 2515333e-343f-486a-b56c-754a6f352116
+        user_id:
+          type: string
+          example: user-1
+        amount:
+          $ref: '#/components/schemas/Amount'
+        description:
+          type: string
+          example: Блокнот
+        status:
+          type: string
+          enum: [NEW, FINISHED, CANCELLED]
+          description: NEW — ожидает оплаты, FINISHED — оплачен, CANCELLED — счёт отсутствует или денег недостаточно.
+          example: FINISHED
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-20T12:01:00Z'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+  responses:
+    MissingUser:
+      description: Не указан идентификатор пользователя.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: user ID is required
+    AccountNotFound:
+      description: У пользователя нет счёта.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: account not found
+    InternalError:
+      description: Внутренняя ошибка сервиса.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
